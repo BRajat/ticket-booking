@@ -88,6 +88,17 @@ ENTITY_EXTRACTION_PROMPT = ChatPromptTemplate.from_messages(
             "whatever new detail the latest message adds) - not just what the "
             "latest message mentions in isolation. If the latest message adds "
             "no new route/leg information, repeat the known legs unchanged.\n\n"
+            "MEMORY OF EARLIER BOOKINGS - you may also be given a note below "
+            "listing trips the user already booked earlier in this session. "
+            "If the latest message refers back to one of them ('same route', "
+            "'one more ticket', 'book another one like that', 'again', 'same "
+            "as before'), reuse that trip's from_city/to_city and mode (if any "
+            "was used) as the new leg. Do NOT reuse its date, though — a fresh "
+            "booking needs its own date, so leave `date` null unless the user "
+            "gives a new one in the latest message; a null date will simply "
+            "trigger a follow-up question asking when. If nothing in the "
+            "latest message references an earlier booking, ignore the memory "
+            "note entirely.\n\n"
             "Respond with ONLY a single raw JSON object (no markdown fences, no "
             "explanation, no surrounding text) with EXACTLY these keys:\n"
             "{{\n"
@@ -111,6 +122,8 @@ ENTITY_EXTRACTION_PROMPT = ChatPromptTemplate.from_messages(
         (
             "human",
             "Conversation so far (may be empty):\n{context}\n\n"
+            "Memory of earlier bookings in this session (may say 'none yet'):\n"
+            "{session_memory}\n\n"
             "Latest user message: {message}\n\n"
             "Already-known trip state (merge into this, don't just discard it):\n"
             "{known_fields}",

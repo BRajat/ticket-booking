@@ -106,6 +106,10 @@ class AgentState(TypedDict, total=False):
     raw_input: str                           # latest raw user message being processed
     is_travel: bool
     off_topic_reply: Optional[str]
+    session_memory: str                      # note about trips already booked earlier in
+                                              # this CLI run (see cli.py's _build_memory_note),
+                                              # injected so "same route" / "one more ticket"
+                                              # can be resolved without re-asking
 
     query: Dict                              # serialized BookingQuery: passengers/budget/preference/legs[]
     missing_fields: List[str]
@@ -195,6 +199,7 @@ def entity_extraction_node(state: AgentState) -> AgentState:
         {
             "today": today,
             "context": _context_str(state.get("history", [])),
+            "session_memory": state.get("session_memory") or "(none yet)",
             "message": state["raw_input"],
             "known_fields": known or "(none yet)",
         }

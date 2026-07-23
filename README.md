@@ -137,6 +137,40 @@ You: Next Friday, 2 people, budget 5000
 Agent: <results + selection prompt>
 ```
 
+## Cross-session memory ("book 1 more ticket on the same route")
+
+Each top-level message in `cli.py` starts a fresh LangGraph thread (so one
+booking's in-progress state doesn't bleed into an unrelated one), which
+means the graph itself has no memory of a *previous, already-completed*
+booking. To handle follow-ups like:
+
+```
+You: Book me a flight from Mumbai to Nagpur tomorrow, 1 passenger
+...booked...
+You: Book 1 more ticket on the same route
+```
+
+`cli.py` builds a short **session memory note** from the graph's final
+state after each completed booking (`_build_memory_note()` in `cli.py`,
+reading `leg_bookings` — the actual confirmed options, not just what was
+asked for) and passes it into the *next* session's initial state as
+`session_memory`. It keeps the last `MAX_MEMORY_NOTES` (3) bookings, most
+recent last.
+
+`entity_extraction_node` includes that note in the extraction prompt with
+explicit instructions: if the latest message references an earlier booking
+("same route", "one more ticket", "again", "same as before"), reuse that
+trip's `from_city`/`to_city`/`mode` — but deliberately **not** its date,
+since a new booking needs its own date; if none is given, `date` stays null
+and the normal clarification flow asks for it. If the message doesn't
+reference anything from memory, the note is ignored entirely.
+
+This lives at the CLI layer rather than inside `graph.py`'s `AgentState` so
+it stays a plain conversational nudge (visible to the LLM as text, like
+`history`) rather than a structured field the pipeline silently trusts —
+the agent still has to re-derive `from_city`/`to_city` through the same
+extraction step every other request goes through.
+
 ## Design notes / known simplifications
 
 - **Leg/ticket count is inferred, not hardcoded**: earlier versions of this
