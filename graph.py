@@ -481,6 +481,11 @@ def present_node(state: AgentState) -> AgentState:
 # NODE: Selection parsing (regex - no LLM)
 # ---------------------------------------------------------------------------
 def selection_node(state: AgentState) -> AgentState:
+    """
+    Parse the user's selection (1-based index) and store the selected option
+    in state["selected_option"]. If parsing fails, selected_option is None and raw_input is preserved.
+    """
+
     options = state["ranked_results"]
     idx = parse_selection(state["raw_input"], len(options))
     if idx is None:
@@ -610,7 +615,9 @@ def build_graph():
 
     graph.add_conditional_edges(
         "present_node",
-        lambda s: "selection_node" if s.get("ranked_results") else "entity_extraction_node",
+        # is user is asking to change anything, go back to entity extraction 
+        # to re-ask for missing fields, else go to selection_node to parse their pick
+        lambda s: "entity_extraction_node" if s.get("raw_input") else "selection_node",
         {"selection_node": "selection_node", "entity_extraction_node": "entity_extraction_node"},
     )
     graph.add_conditional_edges(

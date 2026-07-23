@@ -166,10 +166,10 @@ PLANNER_PROMPT = ChatPromptTemplate.from_messages(
             "You are the planning module of a ticket booking agent. You have "
             "three search tools available, one per transport mode. Decide "
             "which tool(s) to call for the CURRENT leg given below:\n"
+            "- If `mode` is null, call tool 3 times - 1 for search_flights, 1 for search_trains, 1 for search_buses "
+            "so results can be compared across every mode. Aggregate all the mode results.\n"
             "- If the leg's `mode` is explicitly set to flight, train, or bus, "
             "call ONLY that one matching tool.\n"
-            "- If `mode` is null, call ALL THREE tools so results can be "
-            "compared across every mode.\n"
             "Always pass from_city, to_city, and date to each tool exactly as "
             "given in the leg below - do not alter, translate, or abbreviate "
             "them. Call every tool you decide on in this same turn.",
