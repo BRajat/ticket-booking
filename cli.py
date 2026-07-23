@@ -123,4 +123,6 @@ def main():
 
 
 if __name__ == "__main__":
+    from graph import get_llm
+    get_llm()
     main()

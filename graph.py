@@ -44,7 +44,7 @@ user reply resumes exactly where the graph paused.
 """
 
 from __future__ import annotations
-
+from functools import cache
 import datetime
 import json
 import os
@@ -72,6 +72,7 @@ from tools import SEARCH_TOOLS, SEARCH_TOOLS_BY_NAME, TOOL_NAME_TO_MODE, book_ti
 # ---------------------------------------------------------------------------
 # LLM factory
 # ---------------------------------------------------------------------------
+@cache
 def get_llm(temperature: float = 0.0) -> ChatGroq:
     api_key = os.environ.get("GROQ_API_KEY")
     model = os.environ.get("MODEL_NAME", "llama-3.3-70b-versatile")
@@ -476,6 +477,17 @@ def present_node(state: AgentState) -> AgentState:
         "history": new_history,
     }
 
+def route_after_present(state: AgentState) -> str:
+    """
+    when user wants to change the search criteria, we go back to entity extraction to re-extract the query
+    when user ha an option, we go to selection_node to parse the selection
+    """
+    if state.get("raw_input", ""):
+        options = state.get("ranked_results", [])
+        if not parse_selection(state["raw_input"], len(options)):
+            return "entity_extraction_node"
+        return "selection_node"
+    return "entity_extraction_node"
 
 # ---------------------------------------------------------------------------
 # NODE: Selection parsing (regex - no LLM)
@@ -615,9 +627,7 @@ def build_graph():
 
     graph.add_conditional_edges(
         "present_node",
-        # is user is asking to change anything, go back to entity extraction 
-        # to re-ask for missing fields, else go to selection_node to parse their pick
-        lambda s: "entity_extraction_node" if s.get("raw_input") else "selection_node",
+        route_after_present,
         {"selection_node": "selection_node", "entity_extraction_node": "entity_extraction_node"},
     )
     graph.add_conditional_edges(
