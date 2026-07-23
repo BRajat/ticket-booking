@@ -19,10 +19,19 @@ Phase 1 - INFER INTENT (runs once, up front):
   happens.
 
 Phase 2 - EXECUTE, once per inferred leg:
-  planner_node -> search_node -> rank_node -> present_node -> selection_node
+  planner_node -> rank_node -> present_node -> selection_node
     -> booking_node -> after_booking_node
        -> more legs left?  -> loop back to planner_node
        -> otherwise        -> confirmation_node -> END
+
+  `planner_node` does two things in one step, matching the spec's split
+  between tool SELECTION (an LLM decision) and result aggregation (python):
+  it binds the search tools (`search_flights`/`search_trains`/`search_buses`
+  from tools.py) to the LLM via `bind_tools()` and lets the model decide
+  which one(s) to call for this leg (only the stated mode if one was given,
+  otherwise all three to compare) - then it actually invokes whichever
+  tool(s) the model selected and aggregates their results into
+  `search_results`, ready for `rank_node` to filter/sort.
 
 So a 2-leg round trip (flight there, train back with an arrival-time
 constraint) runs Phase 2 exactly twice - once per leg - while Phase 1 (the
@@ -56,8 +65,8 @@ from prompts import (
     PLANNER_PROMPT,
     RECOMMENDATION_PROMPT,
 )
-from schemas import BookingQuery, Preference, SearchResult, TravelMode
-from tools import aggregate_results, book_ticket, filter_by_arrival_before, parse_selection, recommend
+from schemas import BookingQuery, Preference, SearchResult
+from tools import SEARCH_TOOLS, SEARCH_TOOLS_BY_NAME, TOOL_NAME_TO_MODE, book_ticket, filter_by_arrival_before, parse_selection, recommend
 
 
 # ---------------------------------------------------------------------------
@@ -320,43 +329,50 @@ def infer_leg_count_node(state: AgentState) -> AgentState:
 
 
 # ---------------------------------------------------------------------------
-# NODE: Planner - decide which mode(s) to search for the CURRENT leg
+# NODE: Planner - LLM decides which search tool(s) to call for the CURRENT
+# leg (via real tool-calling, `llm.bind_tools(SEARCH_TOOLS)`), then this
+# same node executes whichever tool(s) were selected and aggregates their
+# results. Tool SELECTION is the LLM's decision; argument values and
+# aggregation are deterministic python - matching the spec's split between
+# "planner (tool call - LLM decision)" and "get api response/s (aggregate) -
+# python".
 # ---------------------------------------------------------------------------
 def planner_node(state: AgentState) -> AgentState:
     leg_index = state.get("leg_index", 0)
     leg = state["query"]["legs"][leg_index]
+    from_city, to_city, date = leg["from_city"], leg["to_city"], leg["date"]
 
-    if leg.get("mode"):
-        modes = [leg["mode"]]
-    else:
-        llm = get_llm()
-        chain = PLANNER_PROMPT | llm
-        raw = chain.invoke({"query": leg}).content.strip().lower()
-        modes = [m.strip() for m in raw.split(",") if m.strip() in ("flight", "train", "bus")]
-        if not modes:
-            modes = ["flight", "train", "bus"]
+    llm = get_llm().bind_tools(SEARCH_TOOLS)
+    chain = PLANNER_PROMPT | llm
+    ai_message = chain.invoke({"leg": leg})
 
-    return {**state, "planned_modes": modes}
+    requested_names = [tc["name"] for tc in (ai_message.tool_calls or [])]
+    tool_names: List[str] = []
+    for name in requested_names:
+        if name in SEARCH_TOOLS_BY_NAME and name not in tool_names:
+            tool_names.append(name)
 
+    if not tool_names:
+        # Safety net: LLM returned no valid tool call (e.g. flaky response) -
+        # fall back to searching every mode rather than returning nothing.
+        tool_names = list(SEARCH_TOOLS_BY_NAME.keys())
 
-# ---------------------------------------------------------------------------
-# NODE: Search (python - mock API calls, aggregated) for the CURRENT leg
-# ---------------------------------------------------------------------------
-def search_node(state: AgentState) -> AgentState:
-    leg = state["query"]["legs"][state.get("leg_index", 0)]
-    modes = [TravelMode(m) for m in state["planned_modes"]]
+    # Execute each selected tool. We intentionally pass the leg's own
+    # from_city/to_city/date rather than trusting the LLM's copied tool-call
+    # arguments verbatim - tool SELECTION was the LLM's job, not argument
+    # transcription, so this avoids a transcription slip corrupting the
+    # search.
+    search_results: Dict[str, List[Dict]] = {}
+    for name in tool_names:
+        tool = SEARCH_TOOLS_BY_NAME[name]
+        raw_results = tool.invoke({"from_city": from_city, "to_city": to_city, "date": date})
+        search_results[TOOL_NAME_TO_MODE[name]] = raw_results
 
-    results = aggregate_results(
-        modes=modes,
-        from_city=leg["from_city"],
-        to_city=leg["to_city"],
-        date=leg["date"],
-    )
-    serialized = {
-        mode: [r.model_dump(mode="json") for r in options]
-        for mode, options in results.items()
+    return {
+        **state,
+        "planned_modes": [TOOL_NAME_TO_MODE[n] for n in tool_names],
+        "search_results": search_results,
     }
-    return {**state, "search_results": serialized}
 
 
 # ---------------------------------------------------------------------------
@@ -557,7 +573,6 @@ def build_graph():
     graph.add_node("clarification_node", clarification_node)
     graph.add_node("infer_leg_count_node", infer_leg_count_node)
     graph.add_node("planner_node", planner_node)
-    graph.add_node("search_node", search_node)
     graph.add_node("rank_node", rank_node)
     graph.add_node("present_node", present_node)
     graph.add_node("selection_node", selection_node)
@@ -590,8 +605,7 @@ def build_graph():
     # resolved by the time we reach planner_node.
     graph.add_edge("infer_leg_count_node", "planner_node")
 
-    graph.add_edge("planner_node", "search_node")
-    graph.add_edge("search_node", "rank_node")
+    graph.add_edge("planner_node", "rank_node")
     graph.add_edge("rank_node", "present_node")
 
     graph.add_conditional_edges(

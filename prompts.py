@@ -153,24 +153,28 @@ CLARIFICATION_PROMPT = ChatPromptTemplate.from_messages(
 )
 
 # ---------------------------------------------------------------------------
-# 4. PLANNER - decide which mode(s) to search
+# 4. PLANNER - decide which search tool(s) to call, via real tool-calling
 # ---------------------------------------------------------------------------
+# Used with `llm.bind_tools(SEARCH_TOOLS)` in graph.py's planner_node, so the
+# tool schemas (search_flights/search_trains/search_buses, each taking
+# from_city/to_city/date) are attached automatically - this prompt only
+# needs to state the SELECTION policy, not describe the tools themselves.
 PLANNER_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
-            "You are the planning module of a ticket booking agent. Given the "
-            "user's resolved booking query, decide which transport mode(s) to "
-            "search. Rules: "
-            "- If the user explicitly specified a mode (flight/train/bus), search "
-            "ONLY that mode. "
-            "- If the user did NOT specify a mode, or asked to 'compare' modes, or "
-            "asked things like 'flight vs train', search ALL THREE modes "
-            "(flight, train, bus) so we can present the best overall options. "
-            "Respond with ONLY a comma-separated list from: flight,train,bus "
-            "(e.g. 'flight' or 'flight,train,bus').",
+            "You are the planning module of a ticket booking agent. You have "
+            "three search tools available, one per transport mode. Decide "
+            "which tool(s) to call for the CURRENT leg given below:\n"
+            "- If the leg's `mode` is explicitly set to flight, train, or bus, "
+            "call ONLY that one matching tool.\n"
+            "- If `mode` is null, call ALL THREE tools so results can be "
+            "compared across every mode.\n"
+            "Always pass from_city, to_city, and date to each tool exactly as "
+            "given in the leg below - do not alter, translate, or abbreviate "
+            "them. Call every tool you decide on in this same turn.",
         ),
-        ("human", "Booking query: {query}"),
+        ("human", "Current leg: {leg}"),
     ]
 )
 

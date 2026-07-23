@@ -1,13 +1,17 @@
 """
-Pure-python "tools" - no LLM involved. These are the deterministic building
-blocks the graph calls after the planner decides what to do:
+Tools used by the graph after intent has been resolved.
 
-  - search_mode(mode, query)      -> list[SearchResult]   (mock API call)
-  - aggregate_results(...)        -> merge multiple modes' results
-  - filter_by_budget(...)         -> python
-  - sort_results(...)             -> python (min_price/min_duration/earliest/latest)
-  - recommend(...)                -> top-N after sort/filter
+Real LangChain tools (bound to the LLM and invoked by the planner node):
+  - search_flights / search_trains / search_buses  -> mock per-mode "API" call
+
+Plain-python helpers (no LLM involved):
+  - search_mode(mode, from_city, to_city, date)  -> list[SearchResult]
+  - aggregate_results(...)        -> merge multiple modes' results (helper)
+  - filter_by_budget(...) / filter_by_arrival_before(...)
+  - sort_results(...)             -> min_price/min_duration/earliest/latest/comfort
+  - recommend(...)                -> top-N after filter/sort
   - book_ticket(...)              -> mock external booking API -> PNR + confirmation
+  - parse_selection(...)          -> regex-based "which option did they pick"
 """
 
 from __future__ import annotations
@@ -17,6 +21,8 @@ import string
 import uuid
 from datetime import date as date_cls
 from typing import Dict, List
+
+from langchain_core.tools import tool
 
 from mock_data import get_mock_options
 from schemas import BookingConfirmation, Preference, SearchResult, TravelMode
@@ -30,8 +36,48 @@ def search_mode(mode: TravelMode, from_city: str, to_city: str, date: str) -> Li
     return get_mock_options(mode, from_city, to_city, date)
 
 
+# --- Real LangChain tools -----------------------------------------------
+# These are what the planner node actually binds to the LLM
+# (`llm.bind_tools(SEARCH_TOOLS)`) so tool SELECTION is a genuine LLM
+# tool-calling decision, per the spec ("planner: tool call - API search for
+# one or more mode - tool call will LLM decision"). Each tool wraps
+# `search_mode` for one transport mode.
+@tool
+def search_flights(from_city: str, to_city: str, date: str) -> List[dict]:
+    """Search mock flight inventory for a given route and date. Returns a
+    list of flight options (operator, times, price, class, rating, seats)."""
+    return [r.model_dump(mode="json") for r in search_mode(TravelMode.FLIGHT, from_city, to_city, date)]
+
+
+@tool
+def search_trains(from_city: str, to_city: str, date: str) -> List[dict]:
+    """Search mock train inventory for a given route and date. Returns a
+    list of train options (operator, times, price, class, rating, seats)."""
+    return [r.model_dump(mode="json") for r in search_mode(TravelMode.TRAIN, from_city, to_city, date)]
+
+
+@tool
+def search_buses(from_city: str, to_city: str, date: str) -> List[dict]:
+    """Search mock bus inventory for a given route and date. Returns a
+    list of bus options (operator, times, price, class, rating, seats)."""
+    return [r.model_dump(mode="json") for r in search_mode(TravelMode.BUS, from_city, to_city, date)]
+
+
+SEARCH_TOOLS = [search_flights, search_trains, search_buses]
+SEARCH_TOOLS_BY_NAME = {t.name: t for t in SEARCH_TOOLS}
+TOOL_NAME_TO_MODE = {
+    "search_flights": TravelMode.FLIGHT.value,
+    "search_trains": TravelMode.TRAIN.value,
+    "search_buses": TravelMode.BUS.value,
+}
+MODE_TO_TOOL_NAME = {v: k for k, v in TOOL_NAME_TO_MODE.items()}
+
+
 def aggregate_results(modes: List[TravelMode], from_city: str, to_city: str, date: str) -> Dict[str, List[SearchResult]]:
-    """Call search_mode for each requested mode and aggregate into a dict."""
+    """Call search_mode for each requested mode and aggregate into a dict.
+    (Kept as a plain-python convenience helper; the planner node itself now
+    goes through the SEARCH_TOOLS above so tool selection is a real
+    LLM tool-calling decision rather than a hard-coded call to this.)"""
     results: Dict[str, List[SearchResult]] = {}
     for mode in modes:
         results[mode.value] = search_mode(mode, from_city, to_city, date)
